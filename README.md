@@ -4,6 +4,9 @@ Scan any URL for AI Engine Optimization (AEO) score and post results as a GitHub
 
 [![GitHub Marketplace](https://img.shields.io/badge/Marketplace-AEOrank-blue?logo=github)](https://github.com/marketplace/actions/aeorank-aeo-scanner)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![GitHub Stars](https://img.shields.io/github/stars/vinpatel/aeorank?style=flat&color=E8590C&label=AEOrank%20Stars)](https://github.com/vinpatel/aeorank)
+
+This is the official GitHub Action for [AEOrank](https://github.com/vinpatel/aeorank).
 
 ---
 
@@ -161,3 +164,4 @@ jobs:
 - [aeorank.dev](https://aeorank.dev) — AEOrank homepage
 - [docs.aeorank.dev](https://docs.aeorank.dev) — Full documentation
 - [GitHub Marketplace](https://github.com/marketplace/actions/aeorank-aeo-scanner) — Action listing
+- [vinpatel/aeorank](https://github.com/vinpatel/aeorank) — Core AEOrank CLI, scoring engine, and open-source repository
