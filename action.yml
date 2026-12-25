@@ -18,6 +18,14 @@ inputs:
     description: "Fail the Check if AEO score drops below this value (0 = never fail)"
     required: false
     default: "0"
+  fail-on-crawler-block:
+    description: "Fail the Check if GPTBot, ClaudeBot, PerplexityBot, or Google-Extended is disallowed in robots.txt (fail the PR if GPTBot is blocked). Missing robots.txt is unknown, not blocked."
+    required: false
+    default: "true"
+  comment-on-pr:
+    description: "On pull_request, post or update one sticky comment with the score, a shields.io README badge, and the top findings. Uses the workflow GITHUB_TOKEN and needs pull-requests: write. Set to false to keep the Check and skip the comment."
+    required: false
+    default: "true"
 
 runs:
   using: "composite"
@@ -41,12 +49,39 @@ runs:
       env:
         SCAN_RESULT: ${{ steps.scan.outputs.result }}
         FAIL_BELOW: ${{ inputs.fail-below }}
+        FAIL_ON_CRAWLER_BLOCK: ${{ inputs.fail-on-crawler-block }}
       with:
         github-token: ${{ inputs.token }}
         script: |
           const result = JSON.parse(process.env.SCAN_RESULT);
           const failBelow = parseInt(process.env.FAIL_BELOW, 10);
+          const failOnCrawlerBlock = String(process.env.FAIL_ON_CRAWLER_BLOCK).toLowerCase() !== 'false';
           const { score, grade, url, dimensions } = result;
+          const crawlerAccess = result.crawlerAccess || result.meta?.robotsTxt?.crawlerAccess || {};
+          const crawlerGate = result.crawlerGate || {};
+          const blockedBots = Array.isArray(crawlerGate.blockedBots) ? crawlerGate.blockedBots : [];
+          const crawlerFailed = failOnCrawlerBlock && (crawlerGate.failed === true || blockedBots.length > 0);
+
+          // Crawler table leads the Check / PR comment
+          const crawlerRows = ['GPTBot', 'ClaudeBot', 'PerplexityBot', 'Google-Extended'].map(bot => {
+            const raw = crawlerAccess[bot] || 'unknown';
+            const status = raw === 'allowed' ? 'allow' : raw === 'disallowed' ? 'block' : raw;
+            return `| ${bot} | ${status} |`;
+          });
+          const crawlerNote = crawlerGate.robotsTxt === 'missing'
+            ? '_robots.txt missing — status **unknown** (not treated as blocked)._\n\n'
+            : '';
+          const blockedNote = blockedBots.length
+            ? `\n**Blocked:** ${blockedBots.join(', ')}\n`
+            : '';
+          const crawlerTable = [
+            '### AI Crawler Access',
+            '',
+            crawlerNote + '| Bot | Status |',
+            '|-----|--------|',
+            ...crawlerRows,
+            blockedNote
+          ].join('\n');
 
           // Build dimension table markdown
           const statusEmoji = { pass: '✅', warn: '⚠️', fail: '❌' };
@@ -54,6 +89,8 @@ runs:
             `| ${d.name} | ${d.score}/${d.maxScore} | ${statusEmoji[d.status]} ${d.status.toUpperCase()} | ${d.hint} |`
           );
           const table = [
+            crawlerTable,
+            '',
             '| Dimension | Score | Status | Recommendation |',
             '|-----------|-------|--------|----------------|',
             ...rows
@@ -64,9 +101,16 @@ runs:
             ? context.payload.pull_request.head.sha
             : context.sha;
 
-          // Determine Check conclusion
+          // Determine Check conclusion — crawler block fails even when score is high
           let conclusion;
-          if (failBelow > 0 && score < failBelow) {
+          let title = `AEO Score: ${score}/100 (${grade})`;
+          let summary = `Your site scored **${score}** — Grade **${grade}** | Scanned: ${url}`;
+          if (crawlerFailed) {
+            conclusion = 'failure';
+            const names = blockedBots.join(', ') || 'an AI crawler';
+            title = `${names} blocked in robots.txt`;
+            summary = `${names} ${blockedBots.length === 1 ? 'is' : 'are'} blocked in robots.txt. The AEOrank check fails when GPTBot, ClaudeBot, PerplexityBot, or Google-Extended is disallowed — even if the overall score is high. Score: ${score}/100 (${grade}) | Scanned: ${url}`;
+          } else if (failBelow > 0 && score < failBelow) {
             conclusion = 'failure';
           } else if (score >= 70) {
             conclusion = 'success';
@@ -85,17 +129,58 @@ runs:
             status: 'completed',
             conclusion: conclusion,
             output: {
-              title: `AEO Score: ${score}/100 (${grade})`,
-              summary: `Your site scored **${score}** — Grade **${grade}** | Scanned: ${url}`,
+              title: title,
+              summary: summary,
               text: table,
             }
           });
 
-          // Export table for PR comment step
+          // Badge bands match packages/cli/src/ui/share.ts (GRADE_THRESHOLDS).
+          function badgeColorForScore(score) {
+            if (score >= 95) return "brightgreen";
+            if (score >= 85) return "green";
+            if (score >= 70) return "yellowgreen";
+            if (score >= 55) return "yellow";
+            if (score >= 40) return "orange";
+            return "red";
+          }
+          const rounded = Math.round(Number(score));
+          const badgeColor = badgeColorForScore(rounded);
+          const badge = `[![AEO score ${rounded}](https://img.shields.io/badge/AEO%20score-${rounded}-${badgeColor})](https://github.com/vinpatel/aeorank)`;
+          const findings = (Array.isArray(dimensions) ? dimensions : [])
+            .filter((dimension) => dimension.status !== "pass")
+            .sort((a, b) => (b.weightPct - a.weightPct) || (a.score - b.score))
+            .slice(0, 3);
+          const findingLines = findings.length
+            ? findings.map((dimension, index) => `${index + 1}. **${dimension.name}** (${dimension.score}/${dimension.maxScore}) — ${dimension.hint}`).join("\n")
+            : "All scored dimensions are passing.";
+          const comment = [
+            "<!-- aeorank-score -->",
+            `## AEOrank Score: ${score}/100 (${grade})`,
+            "",
+            badge,
+            "",
+            "### README badge",
+            "",
+            "```md",
+            badge,
+            "```",
+            "",
+            "### Top findings",
+            "",
+            findingLines,
+            "",
+            crawlerTable,
+            "",
+            `*Scanned ${url} · [AEOrank](https://github.com/vinpatel/aeorank)*`
+          ].join("\n");
+
+          // Export table for the Check details and the sticky PR comment.
           core.exportVariable('AEORANK_TABLE', table);
+          core.exportVariable('AEORANK_COMMENT', comment);
 
     - name: Find existing PR comment
-      if: ${{ github.event_name == 'pull_request' }}
+      if: ${{ github.event_name == 'pull_request' && inputs['comment-on-pr'] == 'true' }}
       id: fc
       uses: peter-evans/find-comment@v3
       with:
@@ -105,17 +190,11 @@ runs:
         body-includes: "<!-- aeorank-score -->"
 
     - name: Upsert PR comment
-      if: ${{ github.event_name == 'pull_request' }}
+      if: ${{ github.event_name == 'pull_request' && inputs['comment-on-pr'] == 'true' }}
       uses: peter-evans/create-or-update-comment@v5
       with:
         token: ${{ inputs.token }}
         comment-id: ${{ steps.fc.outputs.comment-id }}
         issue-number: ${{ github.event.pull_request.number }}
         edit-mode: replace
-        body: |
-          <!-- aeorank-score -->
-          ## AEOrank Score: ${{ steps.scan.outputs.score }}/100 (${{ steps.scan.outputs.grade }})
-
-          ${{ env.AEORANK_TABLE }}
-
-          *Scanned ${{ inputs.url }} · [What is AEOrank?](https://aeorank.dev)*
+        body: ${{ env.AEORANK_COMMENT }}
