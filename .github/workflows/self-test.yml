@@ -22,7 +22,7 @@ jobs:
           - url: https://aeorank.dev
             expect: not-failure
           - url: https://www.nytimes.com
-            expect: failure
+            expect: crawler-block
     steps:
       - uses: actions/checkout@v4
       - uses: ./
@@ -50,5 +50,7 @@ jobs:
             if (!run) return core.setFailed(`No AEOrank Score check found for ${process.env.URL}`);
             core.info(`${process.env.URL}: ${run.conclusion} — ${run.output.title}`);
             const failed = run.conclusion === 'failure';
-            if (process.env.EXPECT === 'failure' && !failed) core.setFailed(`Expected ${process.env.URL} to fail the crawler gate`);
+            // A low score also fails the check, so require the crawler-gate title specifically.
+            const crawlerBlocked = failed && /blocked in robots\.txt/.test(run.output.title || '');
+            if (process.env.EXPECT === 'crawler-block' && !crawlerBlocked) core.setFailed(`Expected ${process.env.URL} to fail the crawler gate, got: ${run.conclusion} — ${run.output.title}`);
             if (process.env.EXPECT === 'not-failure' && failed) core.setFailed(`Expected ${process.env.URL} not to fail`);
