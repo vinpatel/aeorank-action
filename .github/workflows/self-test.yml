@@ -1,0 +1,56 @@
+name: Self-test
+
+# Runs this action against two real sites and checks the "AEOrank Score"
+# Check Run it posts: a site that allows AI crawlers must not fail, and a
+# site whose robots.txt blocks GPTBot must fail (fail-on-crawler-block).
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  checks: write
+  pull-requests: write
+  contents: read
+
+jobs:
+  self-test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - url: https://aeorank.dev
+            expect: not-failure
+          - url: https://www.nytimes.com
+            expect: crawler-block
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./
+        with:
+          url: ${{ matrix.url }}
+          comment-on-pr: false
+          fail-on-crawler-block: true
+      - name: Check the posted conclusion
+        uses: actions/github-script@v8
+        env:
+          EXPECT: ${{ matrix.expect }}
+          URL: ${{ matrix.url }}
+        with:
+          script: |
+            const sha = context.eventName === 'pull_request'
+              ? context.payload.pull_request.head.sha
+              : context.sha;
+            const { data } = await github.rest.checks.listForRef({
+              owner: context.repo.owner, repo: context.repo.repo, ref: sha,
+              check_name: 'AEOrank Score', per_page: 100,
+            });
+            const run = data.check_runs
+              .filter(r => (r.output?.summary || '').includes(process.env.URL))
+              .sort((a, b) => b.id - a.id)[0];
+            if (!run) return core.setFailed(`No AEOrank Score check found for ${process.env.URL}`);
+            core.info(`${process.env.URL}: ${run.conclusion} — ${run.output.title}`);
+            const failed = run.conclusion === 'failure';
+            // A low score also fails the check, so require the crawler-gate title specifically.
+            const crawlerBlocked = failed && /blocked in robots\.txt/.test(run.output.title || '');
+            if (process.env.EXPECT === 'crawler-block' && !crawlerBlocked) core.setFailed(`Expected ${process.env.URL} to fail the crawler gate, got: ${run.conclusion} — ${run.output.title}`);
+            if (process.env.EXPECT === 'not-failure' && failed) core.setFailed(`Expected ${process.env.URL} not to fail`);
